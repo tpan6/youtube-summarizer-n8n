@@ -1,97 +1,93 @@
-# 🎥 YouTube Summarizer — n8n Workflow
+# youtube-summarizer-n8n
 
-> One-click local stack: YouTube → Transcript API → Ollama summary → Email.
+Open a YouTube video and a summary of it lands in your inbox a minute later. Everything runs on
+your own machine: n8n runs the workflow, Ollama (llama3.2) writes the summary, and Postgres
+remembers which videos were already done.
 
-## ⚡ Quick Start
+How it goes:
+
+1. A small Chrome extension notices you opened a `youtube.com/watch` page and POSTs the URL to an
+   n8n webhook.
+2. n8n pulls out the video id and checks Postgres. If it's been summarized before, you get a short
+   "already summarized" email and that's it.
+3. Otherwise it asks a tiny Flask server (`Transcript/`) for the transcript, which it gets with
+   [youtube-transcript-api](https://github.com/jdepoix/youtube-transcript-api).
+4. The transcript goes to llama3.2 through Ollama and the summary gets emailed to you.
+5. The video id is saved so it won't get summarized twice.
+
+Heads up: the extension fires on every video you open, not just ones you pick. Turn it off in
+`chrome://extensions` when you don't want that.
+
+## Setup
+
+You need Docker. Steps below assume you're in the repo folder.
+
+**1. Start n8n, Postgres and Ollama, and pull the model**
 
 ```bash
-git clone https://github.com/you/youtube-summarizer-n8n.git
+git clone https://github.com/tpan6/youtube-summarizer-n8n.git
 cd youtube-summarizer-n8n
-
 docker compose up -d
-n8n import:workflow --input=workflow/youtube-summarizer.json
-
-open http://localhost:5678
+docker compose exec ollama ollama pull llama3.2
 ```
 
----
+**2. Start the transcript server** (listens on port 8000)
 
-## 🛠 First-Time Setup in n8n
+```bash
+docker build -t yt-transcript ./Transcript
+docker run -d -p 8000:8000 yt-transcript
+```
 
-1. Open [n8n](http://localhost:5678)
-2. Go to `Settings → Credentials → New Credential`
+n8n reaches it at `host.docker.internal:8000`. That works out of the box on Docker Desktop (Windows
+and Mac). On Linux, add `extra_hosts: ["host.docker.internal:host-gateway"]` to the `n8n` service
+in `docker-compose.yml`.
 
-### 🔌 Postgres
-[n8n Postgres credential docs](https://docs.n8n.io/integrations/builtin/credentials/postgres/)
+**3. Make the table**
 
-Select `Postgres` and fill in:
+```bash
+docker compose exec postgres psql -U root -d n8n -c "CREATE TABLE IF NOT EXISTS summarized_videos (video_id TEXT PRIMARY KEY, summarized_at TIMESTAMP);"
+```
 
-| Field     | Value        |
-|-----------|--------------|
-| Host      | `postgres`   |
-| Port      | `5432`       |
-| Database  | `n8n`        |
-| User      | `root`       |
-| Password  | `CHANGE_ME`   |
+**4. Import the workflow**
 
-→ Name this credential: **Postgres account**
+Open http://localhost:5678, create your n8n account, then *Workflows → Import from File* and pick
+`workflow/Video_Notes_Workflow.json`.
 
-### ✉️ SMTP Email
-[n8n Send Email credential docs](https://docs.n8n.io/integrations/builtin/credentials/sendemail/)
+**5. Add credentials** (Settings → Credentials), then select them in the nodes that use them:
 
-Select `SMTP` and fill in your real email info:
+- **Postgres**: host `postgres`, port `5432`, database `n8n`, user `root`, password `password`
+  (that's what `docker-compose.yml` sets, change it there if you want something else).
+- **Ollama**: base URL `http://ollama:11434`.
+- **SMTP** for sending mail. With Gmail: host `smtp.gmail.com`, port `465`, SSL on, your address as
+  the user and an [app password](https://myaccount.google.com/apppasswords) as the password.
 
-| Field     | Example Value           |
-|-----------|-------------------------|
-| User      | `youremail@gmail.com`   |
-| Password  | `your-app-password`     |
-| Host      | `smtp.gmail.com`        |
-| Port      | `465`                   |
-| SLS/TLS   | `true / checked`        |
+Then open both *Send Email* nodes, change the "To" address to yours, and activate the workflow.
 
-→ Name this credential: **n8n Test Mail**
+**6. Load the extension**
 
----
+`chrome://extensions` → turn on Developer mode → *Load unpacked* → pick `Chrome Extentsion Fetch/`.
 
-## 📦 Included
+`Chrome Extentsion Fetch Test/` is the same thing but it hits n8n's test URL
+(`/webhook-test/youtube`), which is handy while you're editing the workflow and using "Listen for
+test event". Only load one of them at a time or every video gets sent twice.
 
-| Folder/File              | Purpose                               |
-|--------------------------|---------------------------------------|
-| `workflow/`              | Contains the `youtube-summarizer.json` workflow |
-| `Transcript/`            | Python API server for transcript fetching |
-| `Chrome Extension Fetch/`| Browser fetch tool         |
-| `Chrome Extension Fetch Test/`| Browser fetch tool for testing        |
-| `docker-compose.yml`     | Sets up Postgres, Ollama, and n8n      |
+## Starting over
 
----
+To make it forget which videos it has done:
 
-## 🧩 Chrome Extension
+```bash
+docker compose exec postgres psql -U root -d n8n -c "TRUNCATE summarized_videos;"
+```
 
-To quickly trigger the summarizer:
+## Files
 
-1. Open `chrome://extensions`
-2. Enable **Developer Mode**
-3. Click **Load unpacked**
-4. Select the `Chrome Extension Fetch/` and `Chrome Extension Fetch Test/` folders
+| | |
+|---|---|
+| `workflow/Video_Notes_Workflow.json` | the n8n workflow |
+| `Transcript/` | Flask server + Dockerfile that returns a video's transcript |
+| `Chrome Extentsion Fetch/` | the extension that sends video URLs to n8n |
+| `Chrome Extentsion Fetch Test/` | same, but pointed at the test webhook |
+| `docker-compose.yml` | Postgres, n8n and Ollama |
 
----
-
-## 🧠 How It Works
-
-1. User submits a YouTube link via Chrome extension webhook
-2. Backend fetches transcript via `/transcript`
-3. Transcript sent to Ollama (via n8n)
-4. AI summarizes content
-5. Result is:
-   - Emailed to user
-   - Logged in Postgres (to prevent duplicates)
-
----
-
-## 🤝 Credits
-
-Built with:
-
-- [n8n](https://n8n.io/)
-- [youtube-transcript-api](https://github.com/jdepoix/youtube-transcript-api)
-- [Ollama](https://ollama.com/)
+Built with [n8n](https://n8n.io/), [Ollama](https://ollama.com/) and
+[youtube-transcript-api](https://github.com/jdepoix/youtube-transcript-api).
